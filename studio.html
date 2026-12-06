@@ -1062,7 +1062,54 @@ function jnProg(key,cur,total){var s=$('st');if(!s)return;
 var JN_BGCFG={model:'isnet_quint8',output:{format:'image/png'},progress:jnProg};
 var bgWarmP=null;
 function warmBg(){if(!bgWarmP)bgWarmP=loadImgly().then(function(m){return m.preload(JN_BGCFG)}).catch(function(){bgWarmP=null});return bgWarmP}
-async function cut(file){
+/* jnCleanCutout(canvas) — post-removal cleanup, private test only.
+   Runs AFTER @imgly background removal, on its output canvas. Engine untouched.
+   1) alpha cutoff 128: faint leftover background mist -> fully transparent
+   2) keep only blobs >= 0.5% of the biggest blob (drops detached specks)
+   3) 1px alpha soften so edges don't go jagged
+   4) defringe: edge pixels take the colour of the nearest solid pixel (kills white fringe) */
+function jnCleanCutout(c){
+  var w=c.width,h=c.height,n=w*h,x=c.getContext('2d'),id=x.getImageData(0,0,w,h),d=id.data,i;
+  var CUT=128;
+  var m=new Uint8Array(n);
+  for(i=0;i<n;i++){if(d[i*4+3]<CUT)d[i*4+3]=0;else m[i]=1}
+  /* connected blobs (4-way flood fill) */
+  var lab=new Int32Array(n).fill(-1),stack=new Int32Array(n),sizes=[],comp=0;
+  for(i=0;i<n;i++){
+    if(!m[i]||lab[i]>=0)continue;
+    var sp=0,sz=0;stack[sp++]=i;lab[i]=comp;
+    while(sp>0){var p=stack[--sp];sz++;var px=p%w,py=(p/ w)|0,q;
+      if(px>0){q=p-1;if(m[q]&&lab[q]<0){lab[q]=comp;stack[sp++]=q}}
+      if(px<w-1){q=p+1;if(m[q]&&lab[q]<0){lab[q]=comp;stack[sp++]=q}}
+      if(py>0){q=p-w;if(m[q]&&lab[q]<0){lab[q]=comp;stack[sp++]=q}}
+      if(py<h-1){q=p+w;if(m[q]&&lab[q]<0){lab[q]=comp;stack[sp++]=q}}}
+    sizes.push(sz);comp++;
+  }
+  if(comp>1){var big=0;for(i=0;i<comp;i++)if(sizes[i]>big)big=sizes[i];
+    for(i=0;i<n;i++)if(m[i]&&sizes[lab[i]]<Math.max(big*0.005,30)){d[i*4+3]=0;m[i]=0}}
+  /* 1px alpha soften (3x3 average, two passes) */
+  var a0=new Float32Array(n),a1=new Float32Array(n);
+  for(i=0;i<n;i++)a0[i]=d[i*4+3];
+  var xx,yy;
+  for(yy=0;yy<h;yy++)for(xx=0;xx<w;xx++){var p=yy*w+xx,s=a0[p];if(xx>0)s+=a0[p-1];if(xx<w-1)s+=a0[p+1];a1[p]=s/3}
+  for(yy=0;yy<h;yy++)for(xx=0;xx<w;xx++){var p=yy*w+xx,s=a1[p];if(yy>0)s+=a1[p-w];if(yy<h-1)s+=a1[p+w];var v=Math.round(s/3);d[p*4+3]=v>255?255:v}
+  /* defringe: semi-transparent pixels copy nearest solid pixel colour (6 rounds) */
+  var solid=new Uint8Array(n);
+  for(i=0;i<n;i++)solid[i]=d[i*4+3]>=250?1:0;
+  for(var r=0;r<6;r++){
+    var changed=0,src=new Uint8Array(d);
+    for(yy=1;yy<h-1;yy++)for(xx=1;xx<w-1;xx++){
+      var p=yy*w+xx,a=d[p*4+3];
+      if(a===0||a>=250)continue;
+      var nb=[p-1,p+1,p-w,p+w];
+      for(var k=0;k<4;k++){var q=nb[k];
+        if(solid[q]){d[p*4]=src[q*4];d[p*4+1]=src[q*4+1];d[p*4+2]=src[q*4+2];solid[p]=1;changed=1;break}}
+    }
+    if(!changed)break;
+  }
+  x.putImageData(id,0,0);
+}
+async function cut(file,clean){
  var s0=$('st');if(s0)s0.textContent='ఫొటో బ్యాక్‌గ్రౌండ్ తొలగిస్తున్నాం… దయచేసి వేచి ఉండండి మొదటిసారి మోడల్ డౌన్‑లోడ్‌కు కొంచెం ఎక్కువ సమయం పడుతుంది';
  var m=await loadImgly();
  var u0=URL.createObjectURL(file),im0=await new Promise(function(r,j){var i=new Image();i.onload=function(){r(i)};i.onerror=j;i.src=u0});
@@ -1072,10 +1119,11 @@ async function cut(file){
  var u=URL.createObjectURL(blob);
  var im=await new Promise(function(r,j){var i=new Image();i.onload=function(){r(i)};i.onerror=j;i.src=u});
  var s=Math.min(1,900/Math.max(im.width,im.height)),c=document.createElement('canvas');c.width=Math.round(im.width*s);c.height=Math.round(im.height*s);c.getContext('2d').drawImage(im,0,0,c.width,c.height);
+ if(clean){try{jnCleanCutout(c)}catch(e){}}
  return {c:c,im0:im0}}
 $('meBox').onclick=function(){if(!HYD){warmBg();$('meF').click()}};
 $('meF').onchange=async function(e){var f=e.target.files[0];e.target.value='';if(!f)return;if(window.__jnBusy){$('st').className='';$('st').textContent='ఇంతకుముందు ఫొటో సిద్ధమవుతోంది, కొద్దిసేపు ఆగండి…';return}window.__jnBusy=true;try{$('st').className='';$('st').textContent='ఫొటో బ్యాక్‌గ్రౌండ్ తొలగిస్తున్నాం… దయచేసి వేచి ఉండండి';
- try{var im0=await loadImg(f);if(hasAlpha(im0)){var s0=Math.min(1,900/Math.max(im0.width,im0.height)),c0=document.createElement('canvas');c0.width=Math.round(im0.width*s0);c0.height=Math.round(im0.height*s0);c0.getContext('2d').drawImage(im0,0,0,c0.width,c0.height);ME=bbox(c0)}else ME=bbox((await cut(f)).c);$('st').textContent='ఫోటో సిద్ధం';refreshMeBox()}catch(err){$('st').className='warn';$('st').textContent='⚠ బ్యాక్‌గ్రౌండ్ తొలగింపు రాలేదు – ఫోటో అసలు బ్యాక్‌గ్రౌండ్‌తోనే చేర్చబడింది';var u=URL.createObjectURL(f);ME=await new Promise(function(r){var i=new Image();i.onload=function(){r(i)};i.src=u})}
+ try{var im0=await loadImg(f);if(hasAlpha(im0)){var s0=Math.min(1,900/Math.max(im0.width,im0.height)),c0=document.createElement('canvas');c0.width=Math.round(im0.width*s0);c0.height=Math.round(im0.height*s0);c0.getContext('2d').drawImage(im0,0,0,c0.width,c0.height);ME=bbox(c0)}else ME=bbox((await cut(f,true)).c);$('st').textContent='ఫోటో సిద్ధం';refreshMeBox()}catch(err){$('st').className='warn';$('st').textContent='⚠ బ్యాక్‌గ్రౌండ్ తొలగింపు రాలేదు – ఫోటో అసలు బ్యాక్‌గ్రౌండ్‌తోనే చేర్చబడింది';var u=URL.createObjectURL(f);ME=await new Promise(function(r){var i=new Image();i.onload=function(){r(i)};i.src=u})}
  if(ME){ME_FULL=toC(ME);CROP=null}refreshMeBox();draw()}finally{window.__jnBusy=false}};
 async function JNready(){var t=0;while(HYD&&t<25000){await new Promise(function(r){setTimeout(r,200)});t+=200}if(HYD){var m='ఇంకా లోడ్ అవుతోంది, కొద్దిసేపు ఆగి మళ్లీ ప్రయత్నించండి';if(window.toast)toast(m);else{var s=document.getElementById('sv');if(s)s.textContent=m}return false}return true}
 $('dl').onclick=async function(){if(window.__jnBusy){var sb=$('st');sb.className='';sb.textContent='ఫొటో సిద్ధమవుతోంది… అయ్యాక డౌన్‑లోడ్ చేయండి';return}if(!(await JNready()))return;await FS_PEND;EXP=true;await draw();cv.toBlob(function(b){var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='jananetha-poster-'+TPL.id+'.png';a.click();EXP=false;draw()},'image/png')};
@@ -1307,7 +1355,7 @@ window.JNgetPos=function(){return pos};window.JNlogoReset=function(){pos=null;tr
 setTimeout(function(){draw()},0);
 })();
 </script>
-<div id="jn-ver" style="max-width:900px;margin:6px auto 0;padding:4px;font:11px sans-serif;color:#9aa;text-align:center">వెర్షన్: 2026-12-06-B</div><div id="jn-credits" style="max-width:900px;margin:18px auto;padding:8px 14px;font:12px/1.5 sans-serif;color:#666;text-align:center">Modi portrait used in the Modi government template: Prime Minister's Office, Government of India (Inter-State Council Secretariat, MHA), licensed under the <a href="https://www.meity.gov.in/static/uploads/2024/02/Gazette-Notification_OpenDataLicense_13.02.2017.pdf" target="_blank" rel="noopener">Government Open Data License - India (GODL)</a>. Source: <a href="https://commons.wikimedia.org/wiki/File:Official_Photograph_of_Prime_Minister_of_India_Shri_Narendra_Modi,_November_2020_(ISCS_version).jpg" target="_blank" rel="noopener">Wikimedia Commons</a>. This site and its users are not endorsed by the data provider.</div>
+<div id="jn-ver" style="max-width:900px;margin:6px auto 0;padding:4px;font:11px sans-serif;color:#9aa;text-align:center">వెర్షన్: 2026-12-06-C</div><div id="jn-credits" style="max-width:900px;margin:18px auto;padding:8px 14px;font:12px/1.5 sans-serif;color:#666;text-align:center">Modi portrait used in the Modi government template: Prime Minister's Office, Government of India (Inter-State Council Secretariat, MHA), licensed under the <a href="https://www.meity.gov.in/static/uploads/2024/02/Gazette-Notification_OpenDataLicense_13.02.2017.pdf" target="_blank" rel="noopener">Government Open Data License - India (GODL)</a>. Source: <a href="https://commons.wikimedia.org/wiki/File:Official_Photograph_of_Prime_Minister_of_India_Shri_Narendra_Modi,_November_2020_(ISCS_version).jpg" target="_blank" rel="noopener">Wikimedia Commons</a>. This site and its users are not endorsed by the data provider.</div>
 <script>
 /* Jananetha corner name (user-approved branding). Drawn on top of the poster art at a per-template spot. */
 (function(){var JNC={"tsunami-awareness-20261104":[1000,70,46],"poverty-20261104":[1040,852,36],"ap-avatarana-fields-20261101":[800,1160,44],"ap-avatarana-temple-20261101":[800,1160,44],"bjp-victory-20261029":[780,1150,44],"pmkisan24-20261029":[780,1150,44],"chalo-karimnagar5-20261105":[130,1075,44],"chalo-karimnagar4-20261104":[130,1070,44]};
